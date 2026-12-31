@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
@@ -30,6 +31,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -45,6 +47,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var rootView: LinearLayout
+    private lateinit var bubbleScroll: ScrollView
     private lateinit var bubbleView: TextView
     private lateinit var petView: ImageView
     private lateinit var inputBar: LinearLayout
@@ -66,7 +69,11 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     private var apiKey = ""
     private var model = ""
     private var maxContext = 10
-    private var persona = "你是一个温柔、体贴、优雅成熟的大姐姐桌宠，说话轻柔亲切，每次回复简短自然（1-2句话）。"
+    private var temperature = 0.85
+    private var topP = 0.95
+    private var frequencyPenalty = 0.2
+    private var presencePenalty = 0.2
+    private var persona = "你是一个温柔、体贴、优雅成熟的大姐姐桌宠，说话轻柔亲切，表达自然完整。"
     private var greeting = "一直都在等你呢，累了就来陪我聊聊天吧。"
 
     private val history = mutableListOf<Pair<String, String>>()
@@ -76,8 +83,8 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     private var screenWidth = 1800
     private var screenHeight = 2880
 
-    private var petBaseWidth = 360
-    private var petBaseHeight = 480
+    private var petBaseWidth = 380
+    private var petBaseHeight = 520
     private var currentScale = 1.0f
 
     private val tapActions = listOf(
@@ -88,7 +95,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     )
 
     private val hideBubbleRunnable = Runnable {
-        bubbleView.visibility = View.GONE
+        bubbleScroll.visibility = View.GONE
     }
 
     override fun onCreate() {
@@ -120,11 +127,15 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             apiKey = it.getStringExtra("API_KEY") ?: apiKey
             model = it.getStringExtra("MODEL") ?: model
             maxContext = it.getIntExtra("MAX_CONTEXT", maxContext)
+            temperature = it.getDoubleExtra("TEMPERATURE", temperature)
+            topP = it.getDoubleExtra("TOP_P", topP)
+            frequencyPenalty = it.getDoubleExtra("FREQUENCY_PENALTY", frequencyPenalty)
+            presencePenalty = it.getDoubleExtra("PRESENCE_PENALTY", presencePenalty)
             persona = it.getStringExtra("PERSONA") ?: persona
             greeting = it.getStringExtra("GREETING") ?: greeting
         }
         if (greeting.isNotEmpty()) {
-            showBubble(greeting, 6500)
+            showBubble(greeting, 7500)
             speak(greeting)
         }
         return START_STICKY
@@ -146,26 +157,45 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(4, 4, 4, 4)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(8, 8, 8, 8)
         }
 
+        // 随内容自适应、不截断、超长可滚动的思考气泡
         bubbleView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#2E2A3B"))
-            maxWidth = (screenWidth * 0.36f).toInt().coerceIn(320, 680)
-            setPadding(28, 18, 28, 18)
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#2A2538"))
+            setLineSpacing(6f, 1.15f)
+            setPadding(30, 20, 30, 20)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F7FFFFFF"))
-                cornerRadius = 38f
-                setStroke(3, Color.parseColor("#DFD3F5"))
+                setColor(Color.parseColor("#FAFFFFFF"))
+                cornerRadius = 36f
+                setStroke(3, Color.parseColor("#DECFF7"))
             }
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        bubbleScroll = ScrollView(this).apply {
             visibility = View.GONE
-            elevation = 10f
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                (screenWidth * 0.44f).toInt().coerceIn(360, 820),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 8
+            }
+            addView(bubbleView)
         }
 
         petView = ImageView(this).apply {
             setImageResource(R.drawable.pet_sprite)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
             layoutParams = LinearLayout.LayoutParams(petBaseWidth, petBaseHeight)
         }
 
@@ -174,12 +204,12 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(14, 10, 14, 10)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F5FFFFFF"))
+                setColor(Color.parseColor("#F8FFFFFF"))
                 cornerRadius = 34f
                 setStroke(2, Color.parseColor("#CFC0EE"))
             }
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(560, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(580, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = 10
             }
         }
@@ -190,8 +220,8 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             setTextColor(Color.parseColor("#222222"))
             setHintTextColor(Color.parseColor("#888888"))
             background = null
-            maxLines = 2
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            maxLines = 3
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = 12
                 marginEnd = 8
             }
@@ -220,7 +250,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         inputBar.addView(etInput)
         inputBar.addView(btnSend)
 
-        rootView.addView(bubbleView)
+        rootView.addView(bubbleScroll)
         rootView.addView(petView)
         rootView.addView(inputBar)
 
@@ -232,8 +262,8 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.12f).toInt()
-            y = (screenHeight * 0.25f).toInt()
+            x = (screenWidth * 0.14f).toInt()
+            y = (screenHeight * 0.18f).toInt()
         }
 
         startOrganicIdleAnimation()
@@ -244,31 +274,36 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     private fun startOrganicIdleAnimation() {
         idleAnimSet?.cancel()
         petView.pivotX = petView.width.takeIf { it > 0 }?.div(2f) ?: (petBaseWidth / 2f)
-        petView.pivotY = petView.height.takeIf { it > 0 }?.times(0.82f) ?: (petBaseHeight * 0.82f)
+        petView.pivotY = petView.height.takeIf { it > 0 }?.times(0.86f) ?: (petBaseHeight * 0.86f)
 
-        val breathY = ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.035f, 0.985f, 1.0f).apply {
-            duration = 3800
+        val breathY = ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.032f, 0.99f, 1.02f, 1.0f).apply {
+            duration = 4600
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val breathX = ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.982f, 1.015f, 1.0f).apply {
-            duration = 3800
+        val breathX = ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.986f, 1.012f, 0.994f, 1.0f).apply {
+            duration = 4600
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val gentleLean = ObjectAnimator.ofFloat(petView, "rotation", 0f, 1.8f, 0f, -1.4f, 0f).apply {
-            duration = 6200
+        val swayAngle = ObjectAnimator.ofFloat(petView, "rotation", -1.2f, 2.2f, 0.6f, -2.0f, -1.2f).apply {
+            duration = 7400
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val microShift = ObjectAnimator.ofFloat(petView, "translationY", 0f, -5f, 0f).apply {
-            duration = 3800
+        val driftX = ObjectAnimator.ofFloat(petView, "translationX", -4f, 7f, 2f, -6f, -4f).apply {
+            duration = 6800
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val chestLift = ObjectAnimator.ofFloat(petView, "translationY", 0f, -6f, -1f, -4f, 0f).apply {
+            duration = 4600
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
 
         idleAnimSet = AnimatorSet().apply {
-            playTogether(breathY, breathX, gentleLean, microShift)
+            playTogether(breathY, breathX, swayAngle, driftX, chestLift)
             start()
         }
     }
@@ -278,31 +313,31 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         val anim = when (action) {
             "lean_soft" -> AnimatorSet().apply {
                 playTogether(
-                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, -8f, -4f),
-                    ObjectAnimator.ofFloat(petView, "translationX", petView.translationX, 18f, 8f)
+                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, -7f, -3f),
+                    ObjectAnimator.ofFloat(petView, "translationX", petView.translationX, 16f, 6f)
                 )
-                duration = 550
+                duration = 600
             }
             "head_tilt" -> AnimatorSet().apply {
                 playTogether(
-                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, 12f, 6f),
-                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.05f, 1.0f)
+                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, 11f, 5f),
+                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.045f, 1.0f)
                 )
-                duration = 520
+                duration = 560
             }
             "shy_breath" -> AnimatorSet().apply {
                 playTogether(
-                    ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.92f, 1.0f),
-                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.04f, 1.0f)
+                    ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.94f, 1.0f),
+                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.035f, 1.0f)
                 )
-                duration = 480
+                duration = 520
             }
             else -> AnimatorSet().apply {
                 playTogether(
-                    ObjectAnimator.ofFloat(petView, "translationY", 0f, -16f, 0f),
-                    ObjectAnimator.ofFloat(petView, "rotation", 0f, -5f, 0f)
+                    ObjectAnimator.ofFloat(petView, "translationY", 0f, -14f, 0f),
+                    ObjectAnimator.ofFloat(petView, "rotation", 0f, -4f, 0f)
                 )
-                duration = 500
+                duration = 540
             }
         }
         anim.addListener(object : android.animation.AnimatorListenerAdapter() {
@@ -311,7 +346,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             }
         })
         anim.start()
-        showBubble(line, 4800)
+        showBubble(line, 5200)
         speak(line)
     }
 
@@ -319,24 +354,24 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         idleAnimSet?.cancel()
         updateScreenMetrics()
         val viewW = (rootView.width.takeIf { it > 0 } ?: (petBaseWidth * currentScale).toInt())
-        val hideDepth = (viewW * 0.56f).toInt()
+        val hideDepth = (viewW * 0.62f).toInt()
 
         if (leftEdge) {
             isDockedLeft = true
             isDockedRight = false
             params.x = -hideDepth
             petView.pivotX = 0f
-            petView.pivotY = petView.height * 0.55f
-            petView.animate().rotation(14f).translationX(12f).alpha(0.95f).setDuration(260).start()
-            showBubble("……偷看你呢，要抱我出来吗？", 3500)
+            petView.pivotY = petView.height * 0.52f
+            petView.animate().rotation(12f).translationX(18f).alpha(0.96f).setDuration(260).start()
+            showBubble("……在边上偷看你呢，要抱我出来吗？", 3800)
         } else {
             isDockedRight = true
             isDockedLeft = false
             params.x = screenWidth - viewW + hideDepth
             petView.pivotX = petView.width.toFloat()
-            petView.pivotY = petView.height * 0.55f
-            petView.animate().rotation(-14f).translationX(-12f).alpha(0.95f).setDuration(260).start()
-            showBubble("在边上乖乖等着你哦~", 3500)
+            petView.pivotY = petView.height * 0.52f
+            petView.animate().rotation(-12f).translationX(-18f).alpha(0.96f).setDuration(260).start()
+            showBubble("乖乖在边上等你哦~", 3800)
         }
         windowManager.updateViewLayout(rootView, params)
     }
@@ -388,19 +423,24 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
 
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                currentScale = (currentScale * detector.scaleFactor).coerceIn(0.55f, 1.35f)
+                currentScale = (currentScale * detector.scaleFactor).coerceIn(0.55f, 2.6f)
                 val lp = petView.layoutParams as LinearLayout.LayoutParams
                 lp.width = (petBaseWidth * currentScale).toInt()
                 lp.height = (petBaseHeight * currentScale).toInt()
                 petView.layoutParams = lp
 
                 updateScreenMetrics()
-                val estW = lp.width.coerceAtLeast(240)
-                val estH = (lp.height + 260).coerceAtLeast(420)
+                val maxBubbleH = (screenHeight * 0.42f).toInt().coerceAtLeast(240)
+                val bLp = bubbleScroll.layoutParams as LinearLayout.LayoutParams
+                bLp.width = (petBaseWidth * currentScale).toInt().coerceIn(360, (screenWidth * 0.72f).toInt())
+                bubbleScroll.layoutParams = bLp
+                bubbleView.maxHeight = maxBubbleH
+
                 params.width = WindowManager.LayoutParams.WRAP_CONTENT
                 params.height = WindowManager.LayoutParams.WRAP_CONTENT
-                params.x = params.x.coerceIn(-estW / 2, (screenWidth - 80).coerceAtLeast(0))
-                params.y = params.y.coerceIn(0, (screenHeight - estH / 2).coerceAtLeast(0))
+                // 只做宽松防丢屏，不裁切放大后的头脚
+                params.x = params.x.coerceIn(-lp.width, screenWidth - 60)
+                params.y = params.y.coerceIn(-120, screenHeight - 160)
                 windowManager.updateViewLayout(rootView, params)
                 return true
             }
@@ -481,10 +521,14 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun showBubble(text: String, autoHideMs: Long = 8000) {
+    private fun showBubble(text: String, autoHideMs: Long = 10000) {
         mainHandler.post {
+            updateScreenMetrics()
+            val maxBubbleH = (screenHeight * 0.42f).toInt().coerceAtLeast(240)
+            bubbleView.maxHeight = maxBubbleH
             bubbleView.text = text
-            bubbleView.visibility = View.VISIBLE
+            bubbleScroll.visibility = View.VISIBLE
+            bubbleScroll.post { bubbleScroll.scrollTo(0, 0) }
             mainHandler.removeCallbacks(hideBubbleRunnable)
             if (autoHideMs > 0) {
                 mainHandler.postDelayed(hideBubbleRunnable, autoHideMs)
@@ -522,6 +566,10 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         val json = JSONObject().apply {
             put("model", model)
             put("messages", messages)
+            put("temperature", temperature)
+            put("top_p", topP)
+            put("frequency_penalty", frequencyPenalty)
+            put("presence_penalty", presencePenalty)
         }
 
         val req = Request.Builder()
@@ -541,7 +589,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             override fun onResponse(call: Call, response: Response) {
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    showBubble("接口报错(${response.code})：${body.take(80)}", 9000)
+                    showBubble("接口报错(${response.code})：$body", 12000)
                     return
                 }
                 try {
@@ -552,10 +600,10 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
                         .getString("content")
                         .trim()
                     history.add("assistant" to reply)
-                    showBubble(reply, 12000)
+                    showBubble(reply, 18000)
                     speak(reply)
                 } catch (e: Exception) {
-                    showBubble("解析失败：${body.take(80)}", 9000)
+                    showBubble("解析失败：$body", 12000)
                 }
             }
         })
