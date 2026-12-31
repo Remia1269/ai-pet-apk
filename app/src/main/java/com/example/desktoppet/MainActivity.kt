@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import okhttp3.*
@@ -65,6 +66,24 @@ class MainActivity : AppCompatActivity() {
             modelAdapter.notifyDataSetChanged()
         }
         layout.addView(spModels)
+
+        val tvCurrentModel = TextView(this).apply {
+            text = "当前模型：${savedModel.ifEmpty { "未选择" }}"
+            textSize = 13f
+            setPadding(0, 8, 0, 12)
+        }
+        layout.addView(tvCurrentModel)
+
+        spModels.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val picked = modelList.getOrNull(position).orEmpty()
+                if (picked.isNotEmpty()) {
+                    tvCurrentModel.text = "当前模型：$picked"
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
 
         addLabel("最大上下文记忆（保留最近几轮对话）")
         val etMaxContext = EditText(this).apply {
@@ -132,7 +151,14 @@ class MainActivity : AppCompatActivity() {
                                 modelList.add(data.getJSONObject(i).getString("id"))
                             }
                             modelAdapter.notifyDataSetChanged()
-                            Toast.makeText(this@MainActivity, "连接成功！共 ${modelList.size} 个模型", Toast.LENGTH_SHORT).show()
+                            if (modelList.isNotEmpty()) {
+                                tvCurrentModel.text = "当前模型：${modelList[0]}"
+                            }
+                            Toast.makeText(
+                                this@MainActivity,
+                                "连接成功！共 ${modelList.size} 个模型",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         } catch (e: Exception) {
                             Toast.makeText(this@MainActivity, "解析模型失败: $body", Toast.LENGTH_LONG).show()
                         }
