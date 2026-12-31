@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -26,8 +26,10 @@ jobs:
           yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk "platforms;android-34" "build-tools;34.0.0" "platform-tools"
       - name: Prepare resources and wrapper
         run: |
+          set -e
           mkdir -p app/src/main/res/drawable app/src/main/res/values gradle/wrapper
-          pic=$(find . -maxdepth 3 -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" \) | head -n 1)
+          echo "sdk.dir=/opt/android-sdk" > local.properties
+          pic=$(find . -maxdepth 3 -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.jpeg" \) | head -n 1 || true)
           if [ -n "$pic" ]; then
             cp "$pic" app/src/main/res/drawable/pet_sprite.png
           fi
@@ -38,22 +40,13 @@ jobs:
           </resources>
           EOF
           fi
-          curl -fsSL https://raw.githubusercontent.com/gradle/gradle/v8.7.0/gradle/wrapper/gradle-wrapper.jar -o gradle/wrapper/gradle-wrapper.jar || true
-          cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
-          distributionBase=GRADLE_USER_HOME
-          distributionPath=wrapper/dists
-          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
-          zipStoreBase=GRADLE_USER_HOME
-          zipStorePath=wrapper/dists
-          EOF
-          cat << 'EOF' > gradlew
-          #!/usr/bin/env sh
-          exec gradle "$@"
-          EOF
-          chmod +x gradlew
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /opt/gradle
+          /opt/gradle/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --distribution-type bin
       - name: Build Debug APK
         run: |
-          ./gradlew assembleDebug --stacktrace
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
