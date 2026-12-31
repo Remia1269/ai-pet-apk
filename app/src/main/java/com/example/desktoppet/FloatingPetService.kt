@@ -102,28 +102,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun initSystemTts() {
-        val preferredEngines = listOf(
-            "com.xiaomi.mibrain.speech",
-            "com.google.android.tts",
-            "com.iflytek.speechsuite",
-            "com.vivo.ai.tts",
-            "com.huawei.hime"
-        )
-        val defaultEngine = TextToSpeech(this, null).defaultEngine
-        val targetEngine = preferredEngines.firstOrNull { pkg ->
-            try {
-                packageManager.getPackageInfo(pkg, 0)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        } ?: defaultEngine
-
-        tts = if (!targetEngine.isNullOrBlank()) {
-            TextToSpeech(this, this, targetEngine)
-        } else {
-            TextToSpeech(this, this)
-        }
+        tts = TextToSpeech(this, this)
     }
 
     private fun updateScreenMetrics() {
@@ -262,20 +241,17 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         windowManager.addView(rootView, params)
     }
 
-    /**
-     * 模拟胸口/腰部微起伏 + 优雅倾身的呼吸感（非单纯上下跳）
-     */
     private fun startOrganicIdleAnimation() {
         idleAnimSet?.cancel()
         petView.pivotX = petView.width.takeIf { it > 0 }?.div(2f) ?: (petBaseWidth / 2f)
         petView.pivotY = petView.height.takeIf { it > 0 }?.times(0.82f) ?: (petBaseHeight * 0.82f)
 
-        val breathY = ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.035f, currentScale * 0.985f, currentScale).apply {
+        val breathY = ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.035f, 0.985f, 1.0f).apply {
             duration = 3800
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val breathX = ObjectAnimator.ofFloat(petView, "scaleX", currentScale, currentScale * 0.982f, currentScale * 1.015f, currentScale).apply {
+        val breathX = ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.982f, 1.015f, 1.0f).apply {
             duration = 3800
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
@@ -310,14 +286,14 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             "head_tilt" -> AnimatorSet().apply {
                 playTogether(
                     ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, 12f, 6f),
-                    ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.05f, currentScale)
+                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.05f, 1.0f)
                 )
                 duration = 520
             }
             "shy_breath" -> AnimatorSet().apply {
                 playTogether(
-                    ObjectAnimator.ofFloat(petView, "scaleX", currentScale, currentScale * 0.92f, currentScale),
-                    ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.04f, currentScale)
+                    ObjectAnimator.ofFloat(petView, "scaleX", 1.0f, 0.92f, 1.0f),
+                    ObjectAnimator.ofFloat(petView, "scaleY", 1.0f, 1.04f, 1.0f)
                 )
                 duration = 480
             }
@@ -339,9 +315,6 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         speak(line)
     }
 
-    /**
-     * 平板大屏边缘攀附：半藏进左右边缘，只露侧身与微微歪头期待
-     */
     private fun applyEdgeCling(leftEdge: Boolean) {
         idleAnimSet?.cancel()
         updateScreenMetrics()
@@ -415,11 +388,19 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
 
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                currentScale = (currentScale * detector.scaleFactor).coerceIn(0.55f, 2.1f)
+                currentScale = (currentScale * detector.scaleFactor).coerceIn(0.55f, 1.35f)
                 val lp = petView.layoutParams as LinearLayout.LayoutParams
                 lp.width = (petBaseWidth * currentScale).toInt()
                 lp.height = (petBaseHeight * currentScale).toInt()
                 petView.layoutParams = lp
+
+                updateScreenMetrics()
+                val estW = lp.width.coerceAtLeast(240)
+                val estH = (lp.height + 260).coerceAtLeast(420)
+                params.width = WindowManager.LayoutParams.WRAP_CONTENT
+                params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                params.x = params.x.coerceIn(-estW / 2, (screenWidth - 80).coerceAtLeast(0))
+                params.y = params.y.coerceIn(0, (screenHeight - estH / 2).coerceAtLeast(0))
                 windowManager.updateViewLayout(rootView, params)
                 return true
             }
