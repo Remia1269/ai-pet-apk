@@ -87,21 +87,47 @@ class MainActivity : AppCompatActivity() {
 
         addLabel("最大上下文记忆（保留最近几轮对话）")
         val etMaxContext = EditText(this).apply {
-            hint = "例如 10"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setText(prefs.getInt("max_context", 10).toString())
         }
         layout.addView(etMaxContext)
 
+        addLabel("Temperature 温度 (0.0 ~ 2.0)")
+        val etTemp = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(prefs.getString("temperature", "0.85"))
+        }
+        layout.addView(etTemp)
+
+        addLabel("Top P (0.0 ~ 1.0)")
+        val etTopP = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(prefs.getString("top_p", "0.95"))
+        }
+        layout.addView(etTopP)
+
+        addLabel("Frequency Penalty 频率惩罚 (-2.0 ~ 2.0)")
+        val etFreqPenalty = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(prefs.getString("frequency_penalty", "0.2"))
+        }
+        layout.addView(etFreqPenalty)
+
+        addLabel("Presence Penalty 存在惩罚 (-2.0 ~ 2.0)")
+        val etPresPenalty = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(prefs.getString("presence_penalty", "0.2"))
+        }
+        layout.addView(etPresPenalty)
+
         addLabel("角色描述（人设 / System Prompt）")
         val etPersona = EditText(this).apply {
-            hint = "描述她的性格、语气..."
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
             setText(
                 prefs.getString(
                     "persona",
-                    "你是一个温柔、体贴、优雅成熟的大姐姐桌宠。说话轻柔亲切、带着一点宠溺和若有若无的暧昧感，每次回复保持简短自然（1-2句话），不要用括号写长篇心理描写。"
+                    "你是一个温柔、体贴、优雅成熟的大姐姐桌宠。说话轻柔亲切、带着一点宠溺和若有若无的暧昧感，表达自然完整，不要用括号写长篇心理描写。"
                 )
             )
         }
@@ -109,7 +135,6 @@ class MainActivity : AppCompatActivity() {
 
         addLabel("开场白（启动桌宠时说的话）")
         val etGreeting = EditText(this).apply {
-            hint = "例如：欢迎回来呀，今天过得累不累？"
             setText(prefs.getString("greeting", "一直都在等你呢，累了就来陪我聊聊天吧。"))
         }
         layout.addView(etGreeting)
@@ -182,6 +207,10 @@ class MainActivity : AppCompatActivity() {
             val apiKey = etApiKey.text.toString().trim()
             val selectedModel = spModels.selectedItem?.toString() ?: savedModel
             val maxContext = etMaxContext.text.toString().toIntOrNull()?.coerceIn(1, 50) ?: 10
+            val temperature = etTemp.text.toString().toDoubleOrNull()?.coerceIn(0.0, 2.0) ?: 0.85
+            val topP = etTopP.text.toString().toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: 0.95
+            val freqPenalty = etFreqPenalty.text.toString().toDoubleOrNull()?.coerceIn(-2.0, 2.0) ?: 0.2
+            val presPenalty = etPresPenalty.text.toString().toDoubleOrNull()?.coerceIn(-2.0, 2.0) ?: 0.2
             val persona = etPersona.text.toString().trim()
             val greeting = etGreeting.text.toString().trim()
 
@@ -190,6 +219,10 @@ class MainActivity : AppCompatActivity() {
                 .putString("api_key", apiKey)
                 .putString("model", selectedModel)
                 .putInt("max_context", maxContext)
+                .putString("temperature", temperature.toString())
+                .putString("top_p", topP.toString())
+                .putString("frequency_penalty", freqPenalty.toString())
+                .putString("presence_penalty", presPenalty.toString())
                 .putString("persona", persona)
                 .putString("greeting", greeting)
                 .apply()
@@ -199,6 +232,10 @@ class MainActivity : AppCompatActivity() {
                 putExtra("API_KEY", apiKey)
                 putExtra("MODEL", selectedModel)
                 putExtra("MAX_CONTEXT", maxContext)
+                putExtra("TEMPERATURE", temperature)
+                putExtra("TOP_P", topP)
+                putExtra("FREQUENCY_PENALTY", freqPenalty)
+                putExtra("PRESENCE_PENALTY", presPenalty)
                 putExtra("PERSONA", persona)
                 putExtra("GREETING", greeting)
             }
