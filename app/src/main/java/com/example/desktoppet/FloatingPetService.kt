@@ -1,5 +1,6 @@
 package com.example.desktoppet
 
+import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Notification
@@ -10,14 +11,18 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.util.DisplayMetrics
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
@@ -46,8 +51,9 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     private lateinit var etInput: EditText
     private lateinit var params: WindowManager.LayoutParams
 
-    private lateinit var tts: TextToSpeech
+    private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsStatusNote = "系统语音未就绪"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val client = OkHttpClient.Builder()
@@ -64,17 +70,21 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     private var greeting = "一直都在等你呢，累了就来陪我聊聊天吧。"
 
     private val history = mutableListOf<Pair<String, String>>()
-    private var idleFloatAnim: ObjectAnimator? = null
-    private var idleSwayAnim: ObjectAnimator? = null
-    private var isDocked = false
-    private var screenWidth = 1080
+    private var idleAnimSet: AnimatorSet? = null
+    private var isDockedLeft = false
+    private var isDockedRight = false
+    private var screenWidth = 1800
+    private var screenHeight = 2880
 
-    private val tapReplies = listOf(
-        "怎么啦？累了的话，靠过来休息一下吧。",
-        "一直在呢，今天有没有好好吃饭呀？",
-        "嗯？想聊天了吗，姐姐随时陪着你哦。",
-        "别总是盯着屏幕看，眼睛会酸的。",
-        "突然戳我一下……是在想我了吗？"
+    private var petBaseWidth = 360
+    private var petBaseHeight = 480
+    private var currentScale = 1.0f
+
+    private val tapActions = listOf(
+        Pair("lean_soft", "今天也辛苦了……靠在姐姐身边缓一会儿吧。"),
+        Pair("head_tilt", "嗯？突然叫我，是有什么想说的心事吗？"),
+        Pair("shy_breath", "别老盯着我看呀……会被你看害羞的。"),
+        Pair("care_pose", "水喝够了吗？坐久了记得活动一下腰背哦。")
     )
 
     private val hideBubbleRunnable = Runnable {
@@ -83,15 +93,46 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
-        tts = TextToSpeech(this, this)
-        val dm = DisplayMetrics()
+        initSystemTts()
+        updateScreenMetrics()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getMetrics(dm)
-        screenWidth = dm.widthPixels
 
         startForegroundNotification()
         setupFloatingWindow()
+    }
+
+    private fun initSystemTts() {
+        val preferredEngines = listOf(
+            "com.xiaomi.mibrain.speech",
+            "com.google.android.tts",
+            "com.iflytek.speechsuite",
+            "com.vivo.ai.tts",
+            "com.huawei.hime"
+        )
+        val defaultEngine = TextToSpeech(this, null).defaultEngine
+        val targetEngine = preferredEngines.firstOrNull { pkg ->
+            try {
+                packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } ?: defaultEngine
+
+        tts = if (!targetEngine.isNullOrBlank()) {
+            TextToSpeech(this, this, targetEngine)
+        } else {
+            TextToSpeech(this, this)
+        }
+    }
+
+    private fun updateScreenMetrics() {
+        val dm = DisplayMetrics()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+        screenWidth = dm.widthPixels.coerceAtLeast(800)
+        screenHeight = dm.heightPixels.coerceAtLeast(1200)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -104,7 +145,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             greeting = it.getStringExtra("GREETING") ?: greeting
         }
         if (greeting.isNotEmpty()) {
-            showBubble(greeting, 6000)
+            showBubble(greeting, 6500)
             speak(greeting)
         }
         return START_STICKY
@@ -116,7 +157,7 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("桌宠陪伴中")
-            .setContentText("点击悬浮立绘即可互动，拖到边缘可半藏贴边")
+            .setContentText("单击互动 · 长按输入 · 双指缩放 · 拖边攀附")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
         startForeground(1, notification)
@@ -126,51 +167,49 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(8, 8, 8, 8)
+            setPadding(4, 4, 4, 4)
         }
 
-        // 头顶 Q 版白色思考气泡
         bubbleView = TextView(this).apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#333333"))
-            maxWidth = 520
+            setTextColor(Color.parseColor("#2E2A3B"))
+            maxWidth = (screenWidth * 0.36f).toInt().coerceIn(320, 680)
             setPadding(28, 18, 28, 18)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F5FFFFFF"))
-                cornerRadius = 36f
-                setStroke(3, Color.parseColor("#E0D5F5"))
+                setColor(Color.parseColor("#F7FFFFFF"))
+                cornerRadius = 38f
+                setStroke(3, Color.parseColor("#DFD3F5"))
             }
             visibility = View.GONE
-            elevation = 8f
+            elevation = 10f
         }
 
         petView = ImageView(this).apply {
             setImageResource(R.drawable.pet_sprite)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(320, 420)
+            layoutParams = LinearLayout.LayoutParams(petBaseWidth, petBaseHeight)
         }
 
-        // 轻量悬浮输入条（不压暗屏幕、不硬控）
         inputBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 8, 12, 8)
+            setPadding(14, 10, 14, 10)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F2FFFFFF"))
-                cornerRadius = 32f
-                setStroke(2, Color.parseColor("#D5C8F0"))
+                setColor(Color.parseColor("#F5FFFFFF"))
+                cornerRadius = 34f
+                setStroke(2, Color.parseColor("#CFC0EE"))
             }
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(520, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = 8
+            layoutParams = LinearLayout.LayoutParams(560, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 10
             }
         }
 
         etInput = EditText(this).apply {
-            hint = "和她说点什么..."
+            hint = "长按呼出 · 和她说点什么..."
             textSize = 13f
             setTextColor(Color.parseColor("#222222"))
-            setHintTextColor(Color.parseColor("#999999"))
+            setHintTextColor(Color.parseColor("#888888"))
             background = null
             maxLines = 2
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -184,10 +223,10 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             textSize = 12f
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#8B7EC8"))
+                setColor(Color.parseColor("#8675C9"))
                 cornerRadius = 24f
             }
-            layoutParams = LinearLayout.LayoutParams(120, 72)
+            layoutParams = LinearLayout.LayoutParams(124, 74)
         }
 
         btnSend.setOnClickListener {
@@ -210,53 +249,136 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 100
-            y = 320
+            x = (screenWidth * 0.12f).toInt()
+            y = (screenHeight * 0.25f).toInt()
         }
 
-        startIdleAnimation()
-        setupTouchDragAndClick()
+        startOrganicIdleAnimation()
+        setupGestures()
         windowManager.addView(rootView, params)
     }
 
-    private fun startIdleAnimation() {
-        idleFloatAnim?.cancel()
-        idleSwayAnim?.cancel()
-        idleFloatAnim = ObjectAnimator.ofFloat(petView, "translationY", 0f, -12f, 0f).apply {
-            duration = 3200
+    /**
+     * 模拟胸口/腰部微起伏 + 优雅倾身的呼吸感（非单纯上下跳）
+     */
+    private fun startOrganicIdleAnimation() {
+        idleAnimSet?.cancel()
+        petView.pivotX = petView.width.takeIf { it > 0 }?.div(2f) ?: (petBaseWidth / 2f)
+        petView.pivotY = petView.height.takeIf { it > 0 }?.times(0.82f) ?: (petBaseHeight * 0.82f)
+
+        val breathY = ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.035f, currentScale * 0.985f, currentScale).apply {
+            duration = 3800
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
-            start()
         }
-        idleSwayAnim = ObjectAnimator.ofFloat(petView, "rotation", -1.5f, 1.5f, -1.5f).apply {
-            duration = 4800
+        val breathX = ObjectAnimator.ofFloat(petView, "scaleX", currentScale, currentScale * 0.982f, currentScale * 1.015f, currentScale).apply {
+            duration = 3800
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
+        }
+        val gentleLean = ObjectAnimator.ofFloat(petView, "rotation", 0f, 1.8f, 0f, -1.4f, 0f).apply {
+            duration = 6200
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val microShift = ObjectAnimator.ofFloat(petView, "translationY", 0f, -5f, 0f).apply {
+            duration = 3800
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        idleAnimSet = AnimatorSet().apply {
+            playTogether(breathY, breathX, gentleLean, microShift)
             start()
         }
     }
 
-    private fun applyDockPose(leftEdge: Boolean) {
-        isDocked = true
-        idleSwayAnim?.cancel()
-        val targetRot = if (leftEdge) 10f else -10f
-        petView.animate().rotation(targetRot).scaleX(0.88f).scaleY(0.88f).setDuration(250).start()
-        showBubble(if (leftEdge) "嗯？我在旁边安静等你哦~" else "要找我聊天的话，点我就好~", 3000)
+    private fun playTapAction(action: String, line: String) {
+        idleAnimSet?.cancel()
+        val anim = when (action) {
+            "lean_soft" -> AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, -8f, -4f),
+                    ObjectAnimator.ofFloat(petView, "translationX", petView.translationX, 18f, 8f)
+                )
+                duration = 550
+            }
+            "head_tilt" -> AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(petView, "rotation", petView.rotation, 12f, 6f),
+                    ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.05f, currentScale)
+                )
+                duration = 520
+            }
+            "shy_breath" -> AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(petView, "scaleX", currentScale, currentScale * 0.92f, currentScale),
+                    ObjectAnimator.ofFloat(petView, "scaleY", currentScale, currentScale * 1.04f, currentScale)
+                )
+                duration = 480
+            }
+            else -> AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(petView, "translationY", 0f, -16f, 0f),
+                    ObjectAnimator.ofFloat(petView, "rotation", 0f, -5f, 0f)
+                )
+                duration = 500
+            }
+        }
+        anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                if (!isDockedLeft && !isDockedRight) startOrganicIdleAnimation()
+            }
+        })
+        anim.start()
+        showBubble(line, 4800)
+        speak(line)
     }
 
-    private fun restoreNormalPose() {
-        if (!isDocked) return
-        isDocked = false
-        petView.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(200).start()
-        startIdleAnimation()
+    /**
+     * 平板大屏边缘攀附：半藏进左右边缘，只露侧身与微微歪头期待
+     */
+    private fun applyEdgeCling(leftEdge: Boolean) {
+        idleAnimSet?.cancel()
+        updateScreenMetrics()
+        val viewW = (rootView.width.takeIf { it > 0 } ?: (petBaseWidth * currentScale).toInt())
+        val hideDepth = (viewW * 0.56f).toInt()
+
+        if (leftEdge) {
+            isDockedLeft = true
+            isDockedRight = false
+            params.x = -hideDepth
+            petView.pivotX = 0f
+            petView.pivotY = petView.height * 0.55f
+            petView.animate().rotation(14f).translationX(12f).alpha(0.95f).setDuration(260).start()
+            showBubble("……偷看你呢，要抱我出来吗？", 3500)
+        } else {
+            isDockedRight = true
+            isDockedLeft = false
+            params.x = screenWidth - viewW + hideDepth
+            petView.pivotX = petView.width.toFloat()
+            petView.pivotY = petView.height * 0.55f
+            petView.animate().rotation(-14f).translationX(-12f).alpha(0.95f).setDuration(260).start()
+            showBubble("在边上乖乖等着你哦~", 3500)
+        }
+        windowManager.updateViewLayout(rootView, params)
+    }
+
+    private fun clearEdgeCling() {
+        if (!isDockedLeft && !isDockedRight) return
+        isDockedLeft = false
+        isDockedRight = false
+        petView.animate().rotation(0f).translationX(0f).alpha(1f).setDuration(220).withEndAction {
+            startOrganicIdleAnimation()
+        }.start()
     }
 
     private fun showInputBar() {
-        restoreNormalPose()
+        clearEdgeCling()
         inputBar.visibility = View.VISIBLE
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         windowManager.updateViewLayout(rootView, params)
@@ -275,63 +397,100 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
         windowManager.updateViewLayout(rootView, params)
     }
 
-    private fun setupTouchDragAndClick() {
+    private fun setupGestures() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var initialX = 0
         var initialY = 0
-        var touchX = 0f
-        var touchY = 0f
-        var isClick = false
+        var downRawX = 0f
+        var downRawY = 0f
+        var isDragging = false
+        var longPressTriggered = false
 
-        petView.setOnTouchListener { v, event ->
-            when (event.action) {
+        val longPressRunnable = Runnable {
+            if (!isDragging) {
+                longPressTriggered = true
+                if (inputBar.visibility == View.VISIBLE) hideInputBar() else showInputBar()
+            }
+        }
+
+        val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                currentScale = (currentScale * detector.scaleFactor).coerceIn(0.55f, 2.1f)
+                val lp = petView.layoutParams as LinearLayout.LayoutParams
+                lp.width = (petBaseWidth * currentScale).toInt()
+                lp.height = (petBaseHeight * currentScale).toInt()
+                petView.layoutParams = lp
+                windowManager.updateViewLayout(rootView, params)
+                return true
+            }
+        })
+
+        val singleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (inputBar.visibility == View.VISIBLE) {
+                    hideInputBar()
+                    return true
+                }
+                if (isDockedLeft || isDockedRight) {
+                    updateScreenMetrics()
+                    val viewW = rootView.width.takeIf { it > 0 } ?: (petBaseWidth * currentScale).toInt()
+                    params.x = if (isDockedLeft) 48 else (screenWidth - viewW - 48).coerceAtLeast(0)
+                    clearEdgeCling()
+                    windowManager.updateViewLayout(rootView, params)
+                }
+                val (act, line) = tapActions.random()
+                playTapAction(act, line)
+                return true
+            }
+        })
+
+        petView.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+            singleTapDetector.onTouchEvent(event)
+
+            if (event.pointerCount >= 2) {
+                mainHandler.removeCallbacks(longPressRunnable)
+                isDragging = true
+                return@setOnTouchListener true
+            }
+
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    isClick = true
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    isDragging = false
+                    longPressTriggered = false
+                    mainHandler.postDelayed(longPressRunnable, 520)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
-                        isClick = false
-                        if (isDocked) restoreNormalPose()
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        isDragging = true
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        clearEdgeCling()
                         if (inputBar.visibility == View.VISIBLE) hideInputBar()
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        windowManager.updateViewLayout(rootView, params)
                     }
-                    params.x = initialX + dx
-                    params.y = initialY + dy
-                    windowManager.updateViewLayout(rootView, params)
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (isClick) {
-                        v.animate().scaleX(1.08f).scaleY(0.94f).setDuration(100).withEndAction {
-                            v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                        }.start()
-
-                        if (inputBar.visibility == View.VISIBLE) {
-                            hideInputBar()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (isDragging && !longPressTriggered) {
+                        updateScreenMetrics()
+                        val viewW = rootView.width.takeIf { it > 0 } ?: (petBaseWidth * currentScale).toInt()
+                        val edgeMargin = 90
+                        if (params.x <= edgeMargin) {
+                            applyEdgeCling(leftEdge = true)
+                        } else if (params.x + viewW >= screenWidth - edgeMargin) {
+                            applyEdgeCling(leftEdge = false)
                         } else {
-                            val reply = tapReplies.random()
-                            showBubble(reply, 4500)
-                            speak(reply)
-                            showInputBar()
-                        }
-                    } else {
-                        // 检测是否拖到了左右边缘，自动吸附歪头
-                        val edgeThreshold = 80
-                        if (params.x <= edgeThreshold) {
-                            params.x = -60
-                            windowManager.updateViewLayout(rootView, params)
-                            applyDockPose(leftEdge = true)
-                        } else if (params.x + rootView.width >= screenWidth - edgeThreshold) {
-                            params.x = screenWidth - rootView.width + 60
-                            windowManager.updateViewLayout(rootView, params)
-                            applyDockPose(leftEdge = false)
-                        } else {
-                            restoreNormalPose()
+                            clearEdgeCling()
                         }
                     }
                     true
@@ -422,33 +581,61 @@ class FloatingPetService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(text: String) {
-        if (!ttsReady) return
+        val engine = tts
+        if (engine == null || !ttsReady) {
+            mainHandler.post {
+                bubbleView.append("\n[$ttsStatusNote]")
+            }
+            return
+        }
+        val audioParams = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
+        }
         mainHandler.post {
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pet_tts")
+            val code = engine.speak(text, TextToSpeech.QUEUE_FLUSH, audioParams, "pet_tts_${System.currentTimeMillis()}")
+            if (code == TextToSpeech.ERROR) {
+                bubbleView.append("\n[系统语音播报失败]")
+            }
         }
     }
 
     override fun onInit(status: Int) {
+        val engine = tts ?: return
         if (status == TextToSpeech.SUCCESS) {
-            val res = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-            if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
-                ttsReady = true
-                tts.setSpeechRate(0.95f)
-                tts.setPitch(0.95f)
+            val candidates = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINA, Locale.CHINESE)
+            val matched = candidates.firstOrNull { loc ->
+                val r = engine.isLanguageAvailable(loc)
+                r == TextToSpeech.LANG_AVAILABLE || r == TextToSpeech.LANG_COUNTRY_AVAILABLE
             }
+            if (matched != null) {
+                engine.language = matched
+                engine.setSpeechRate(0.94f)
+                engine.setPitch(0.96f)
+                ttsReady = true
+                ttsStatusNote = "TTS 就绪"
+            } else {
+                ttsReady = false
+                ttsStatusNote = "系统缺少中文语音包"
+            }
+        } else {
+            ttsReady = false
+            ttsStatusNote = "TTS 初始化失败($status)"
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        idleFloatAnim?.cancel()
-        idleSwayAnim?.cancel()
+        idleAnimSet?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
-        if (::rootView.isInitialized) windowManager.removeView(rootView)
-        if (::tts.isInitialized) {
-            tts.stop()
-            tts.shutdown()
+        if (::rootView.isInitialized) {
+            try {
+                windowManager.removeView(rootView)
+            } catch (_: Exception) {
+            }
         }
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
